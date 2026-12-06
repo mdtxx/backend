@@ -94,3 +94,4 @@ messages additionally include `to`.
   `#/dashboard`, `#/notices`, `#/messages`, `#/people`, `#/profile`,
   `#/settings`, `#/`; plain answers return `{reply}` only.
 - Uploaded non-image files use `resource_type: 'auto'` on Cloudinary.
+
