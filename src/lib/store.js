@@ -75,6 +75,7 @@ function userFromSource(source) {
     passwordHash: o.passwordHash || '',
     avatar: o.avatar || '',
     role: o.role || 'member',
+    bio: o.bio || '',
     googleId: o.googleId || '',
     createdAt: o.createdAt,
   };
@@ -113,6 +114,9 @@ function postFromSource(source) {
         }))
       : [],
     forwards: o.forwards || 0,
+    kind: o.kind || 'post',
+    title: o.title || '',
+    notice: !!o.notice,
     createdAt: o.createdAt,
   };
 }
@@ -144,6 +148,7 @@ function messageFromSource(source) {
           createdAt: r.createdAt,
         }))
       : [],
+    forwards: o.forwards || 0,
     readAt: o.readAt || null,
     createdAt: o.createdAt,
   };
@@ -165,6 +170,7 @@ function userOutput(user) {
     email: user.email || '',
     avatar: user.avatar || '',
     role: user.role || 'member',
+    bio: user.bio || '',
   };
 }
 
@@ -278,6 +284,9 @@ async function outputPost(rec) {
     id: hydrated.id,
     author: hydrated.author,
     text: hydrated.text,
+    title: hydrated.title || '',
+    kind: hydrated.kind || 'post',
+    notice: !!hydrated.notice,
     attachments: hydrated.attachments,
     likes: hydrated.likes,
     likeCount: hydrated.likes.length,
@@ -306,6 +315,9 @@ async function createPost(data) {
   const doc = {
     author: data.authorId,
     text: data.text || '',
+    title: data.title || '',
+    kind: data.kind === 'note' ? 'note' : 'post',
+    notice: !!data.notice,
     attachments: data.attachments || [],
     likes: [],
     replies: [],
@@ -424,7 +436,7 @@ async function outputMessage(rec) {
     likes: hydrated.likes,
     likeCount: hydrated.likes.length,
     replies: hydrated.replies,
-    forwards: 0,
+    forwards: hydrated.forwards || 0,
     createdAt: hydrated.createdAt,
   };
 }
@@ -484,6 +496,86 @@ async function createMessage(data) {
   return messageFromSource(record);
 }
 
+async function getMessageById(id) {
+  await ensureLoaded();
+  if (!id) return null;
+  if (db.isConnected() && mongoose.Types.ObjectId.isValid(String(id))) {
+    return messageFromSource(await Message.findById(String(id)).lean());
+  }
+  return messageFromSource(mem.messages.find((m) => m.id === String(id)));
+}
+
+async function toggleMessageLike(messageId, userId) {
+  await ensureLoaded();
+  if (db.isConnected() && mongoose.Types.ObjectId.isValid(String(messageId))) {
+    const doc = await Message.findById(String(messageId)).lean();
+    if (!doc) return null;
+    const uid = String(userId);
+    const likes = (doc.likes || []).map(toStr);
+    const index = likes.indexOf(uid);
+    if (index >= 0) likes.splice(index, 1);
+    else likes.push(uid);
+    await Message.findByIdAndUpdate(String(messageId), { $set: { likes } });
+    await persistMem();
+    return messageFromSource(await Message.findById(String(messageId)).lean());
+  }
+
+  const record = mem.messages.find((m) => m.id === String(messageId));
+  if (!record) return null;
+  record.likes = record.likes || [];
+  const uid = String(userId);
+  const index = record.likes.map(toStr).indexOf(uid);
+  if (index >= 0) record.likes.splice(index, 1);
+  else record.likes.push(uid);
+  await persistMem();
+  return messageFromSource(record);
+}
+
+async function addMessageReply(messageId, authorUser, text) {
+  await ensureLoaded();
+  const reply = {
+    id: newId(),
+    author: publicUser(authorUser),
+    text: String(text || ''),
+    createdAt: new Date(),
+  };
+
+  if (db.isConnected() && mongoose.Types.ObjectId.isValid(String(messageId))) {
+    const exists = await Message.exists({ _id: String(messageId) });
+    if (!exists) return null;
+    await Message.findByIdAndUpdate(String(messageId), { $push: { replies: reply } });
+    await persistMem();
+    return messageFromSource(await Message.findById(String(messageId)).lean());
+  }
+
+  const record = mem.messages.find((m) => m.id === String(messageId));
+  if (!record) return null;
+  record.replies = record.replies || [];
+  record.replies.push(reply);
+  await persistMem();
+  return messageFromSource(record);
+}
+
+async function incrementMessageForward(messageId) {
+  await ensureLoaded();
+  if (db.isConnected() && mongoose.Types.ObjectId.isValid(String(messageId))) {
+    const updated = await Message.findByIdAndUpdate(
+      String(messageId),
+      { $inc: { forwards: 1 } },
+      { new: true }
+    ).lean();
+    if (!updated) return null;
+    await persistMem();
+    return messageFromSource(updated);
+  }
+
+  const record = mem.messages.find((m) => m.id === String(messageId));
+  if (!record) return null;
+  record.forwards = (record.forwards || 0) + 1;
+  await persistMem();
+  return messageFromSource(record);
+}
+
 module.exports = {
   // users
   getUserByEmail,
@@ -505,6 +597,10 @@ module.exports = {
   outputMessage,
   listMessages,
   createMessage,
+  getMessageById,
+  toggleMessageLike,
+  addMessageReply,
+  incrementMessageForward,
   // helpers
   userOutput,
   publicUser,

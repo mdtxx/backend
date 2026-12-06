@@ -29,6 +29,9 @@ const postSchema = new Schema(
   {
     author: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     text: { type: String, default: '' },
+    title: { type: String, default: '' },
+    kind: { type: String, default: 'post' }, // 'post' | 'note'
+    notice: { type: Boolean, default: false },
     attachments: { type: [attachmentSchema], default: [] },
     likes: [{ type: Schema.Types.ObjectId, ref: 'User' }],
     replies: { type: [replySchema], default: [] },

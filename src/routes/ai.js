@@ -16,9 +16,10 @@ router.post(
     if (!message) throw httpError(400, 'Message is required');
 
     const history = req.body && Array.isArray(req.body.history) ? req.body.history : [];
+    const context = req.body && req.body.context && typeof req.body.context === 'object' ? req.body.context : {};
 
     try {
-      const result = await gemini.chat(message, history);
+      const result = await gemini.chat(message, history, context);
       res.json(result);
     } catch (err) {
       console.error('[ai] Gemini chat failed:', err && err.message);

@@ -8,24 +8,34 @@ const ALLOWED_ROUTES = [
   '#/notices',
   '#/messages',
   '#/people',
+  '#/notes',
   '#/profile',
   '#/settings',
+  '#/admin',
   '#/',
 ];
 
+const REFUSAL =
+  'I’m Leno Assist, the CCSCR in-app assistant. I can only help with app features and navigation — ask me about notices, messages, posts, notes or where to go.';
+
 const SYSTEM_PROMPT = [
   'You are "Leno Assist", the IN-APP assistant for CCSCR (Carmichael Collegiate), a school community app.',
-  'You are NOT a general-purpose chatbot. Answer ONLY questions about this app: its features, screens, posts/notices, messages, comments, likes, forwards, uploads, accounts and navigation.',
-  'If the user makes small talk, tells a story, asks general knowledge, or anything unrelated to the app, reply exactly: "I’m Leno Assist, the CCSCR in-app assistant. I can only help with app features and navigation — ask me about notices, messages, posts or where to go."',
+  'You are NOT a general-purpose chatbot. Answer ONLY questions about this app: its features, screens, posts/notices, messages, comments, likes, forwards, notes uploads, accounts and navigation.',
+  `If the user makes small talk, tells a story, asks general knowledge, or anything unrelated to the app, reply exactly: "${REFUSAL}"`,
   'Never answer general questions, never write stories, never give opinions on unrelated topics.',
   'Keep every reply brief, friendly and helpful (1-3 sentences).',
   'The app screens and their routes are:',
   'Dashboard = #/dashboard, Notices = #/notices, Messages = #/messages,',
-  'People = #/people, Profile = #/profile, Settings = #/settings, Home = #/.',
-  'When the user clearly wants to NAVIGATE to a screen (for example "open notices",',
-  '"take me to messages", "show my profile"), reply with STRICT JSON ONLY in this shape:',
-  '{"reply":"<short confirmation>","route":"<one of the listed routes>"}.',
-  'For all other questions, reply with plain text only and no JSON.',
+  'People = #/people, Notes = #/notes, Profile = #/profile, Settings = #/settings, Admin = #/admin, Home = #/.',
+  'You are given CURRENT APP CONTEXT (JSON) with the active route and relevant page data, e.g. recent posts, recent messages in the open conversation, and which input boxes are open and their current draft text. Use it.',
+  'When the user asks to ANALYZE, SUMMARIZE, CHECK or TRANSLATE the current page, message thread, or a draft, answer from the provided context.',
+  'When the user asks you to WRITE, DRAFT or COMPOSE something (a message to a friend, a note, a post, a caption), you must produce the content for the user to send.',
+  'Reply with STRICT JSON ONLY when navigating or filling an input box, using this shape:',
+  '{"reply":"<short confirmation>","route":"<optional listed route>","action":{"type":"fill","target":"<css selector>","text":"<content>"}}.',
+  'Choose the fill target based on context: on Messages use "#message-input"; on Notes use "#note-caption" (and "#note-title" for a title); on Dashboard use "#composer-input".',
+  'If the required input box is NOT currently open (context shows it as closed) and the user wants content written there, include BOTH the matching "route" AND the "action" so the app can open the right page and fill it.',
+  'For navigation-only requests use {"reply":"...","route":"..."}.',
+  'The "action" object is optional. For all other questions, reply with plain text only and no JSON.',
   'Never invent routes, never use markdown fences, and never add extra keys.',
 ].join(' ');
 
@@ -42,7 +52,7 @@ function extractText(data) {
   return '';
 }
 
-/** Robustly parse a model response into { reply, route? }. */
+/** Robustly parse a model response into { reply, route?, action? }. */
 function parseReply(raw) {
   let text = String(raw == null ? '' : raw).trim();
 
@@ -59,6 +69,14 @@ function parseReply(raw) {
         if (typeof parsed.route === 'string' && ALLOWED_ROUTES.includes(parsed.route)) {
           result.route = parsed.route;
         }
+        if (parsed.action && typeof parsed.action === 'object') {
+          const a = parsed.action;
+          if (a.type === 'fill' && typeof a.target === 'string' && typeof a.text === 'string') {
+            result.action = { type: 'fill', target: a.target, text: a.text };
+          } else if (typeof a.type === 'string' && a.type) {
+            result.action = a;
+          }
+        }
         return result;
       }
     } catch (_) {
@@ -69,7 +87,7 @@ function parseReply(raw) {
   return { reply: text || 'Sorry, I could not generate a response right now.' };
 }
 
-function buildContents(message, history) {
+function buildContents(message, history, context) {
   const contents = [];
 
   if (Array.isArray(history)) {
@@ -83,15 +101,22 @@ function buildContents(message, history) {
     }
   }
 
-  contents.push({ role: 'user', parts: [{ text: String(message == null ? '' : message) }] });
+  let userText = String(message == null ? '' : message);
+  if (context && typeof context === 'object' && Object.keys(context).length) {
+    let ctx = '';
+    try { ctx = JSON.stringify(context).slice(0, 6000); } catch (_) { ctx = '{}'; }
+    userText += `\n\nCURRENT APP CONTEXT (JSON): ${ctx}`;
+  }
+
+  contents.push({ role: 'user', parts: [{ text: userText }] });
   return contents;
 }
 
 /**
  * Call Gemini generateContent, trying the primary model then fallbacks.
- * Returns { reply, route? }.
+ * Returns { reply, route?, action? }.
  */
-async function chat(message, history = []) {
+async function chat(message, history = [], context = {}) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('GEMINI_API_KEY is not configured');
 
@@ -102,9 +127,7 @@ async function chat(message, history = []) {
 
   const body = {
     systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-    contents: buildContents(message, history),
-    // gemini-3-flash-preview spends thinking tokens by default; disable them so
-    // the actual answer is not cut off by a small output budget.
+    contents: buildContents(message, history, context),
     generationConfig: {
       temperature: 0.4,
       maxOutputTokens: 1024,
@@ -149,4 +172,4 @@ async function chat(message, history = []) {
   throw lastError || new Error('Gemini request failed');
 }
 
-module.exports = { chat, parseReply, SYSTEM_PROMPT, ALLOWED_ROUTES, PRIMARY_MODEL, FALLBACK_MODELS };
+module.exports = { chat, parseReply, SYSTEM_PROMPT, ALLOWED_ROUTES, REFUSAL, PRIMARY_MODEL, FALLBACK_MODELS };

@@ -5,7 +5,7 @@ const router = express.Router();
 
 const store = require('../lib/store');
 const { requireAuth, isAdmin } = require('../lib/auth');
-const { upload, handleUpload } = require('../lib/upload');
+const { upload, handleUpload, handleUploads } = require('../lib/upload');
 const { asyncHandler, httpError } = require('../lib/util');
 
 // GET /api/posts
@@ -17,23 +17,29 @@ router.get(
   })
 );
 
-// POST /api/posts (multipart: text, file)
+// POST /api/posts (multipart: text, title?, kind?, notice?, file[])
 router.post(
   '/',
   requireAuth,
-  upload.single('file'),
+  upload.array('file', 6),
   asyncHandler(async (req, res) => {
     const text = String((req.body && req.body.text) || '').trim();
-    const attachment = await handleUpload(req.file, 'ccscr/posts');
-    const attachments = attachment ? [attachment] : [];
+    const title = String((req.body && req.body.title) || '').trim();
+    const kind = String((req.body && req.body.kind) || 'post') === 'note' ? 'note' : 'post';
+    const wantsNotice = String((req.body && req.body.notice) || '') === 'true';
+    const attachments = await handleUploads(req.files, kind === 'note' ? 'ccscr/notes' : 'ccscr/posts');
 
-    if (!text && attachments.length === 0) {
+    if (!text && !title && attachments.length === 0) {
       throw httpError(400, 'A post needs text or a file');
     }
 
+    const canNotice = req.user.role === 'admin' || isAdmin(req.user.email);
     const record = await store.createPost({
       authorId: req.user.id,
       text,
+      title,
+      kind,
+      notice: wantsNotice && canNotice,
       attachments,
     });
     res.status(201).json({ post: await store.outputPost(record) });

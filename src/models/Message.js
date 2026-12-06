@@ -32,6 +32,7 @@ const messageSchema = new Schema(
     attachments: { type: [attachmentSchema], default: [] },
     likes: [{ type: Schema.Types.ObjectId, ref: 'User' }],
     replies: { type: [replySchema], default: [] },
+    forwards: { type: Number, default: 0 },
     readAt: { type: Date, default: null },
   },
   { timestamps: true }

@@ -17,4 +17,18 @@ router.get(
   })
 );
 
+// PATCH /api/users/me
+router.patch(
+  '/me',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const patch = {};
+    if (req.body && typeof req.body.name === 'string' && req.body.name.trim()) patch.name = req.body.name.trim();
+    if (req.body && typeof req.body.bio === 'string') patch.bio = req.body.bio;
+    if (req.body && typeof req.body.avatar === 'string') patch.avatar = req.body.avatar;
+    const user = await store.updateUser(req.user.id, patch);
+    res.json({ user: store.userOutput(user) });
+  })
+);
+
 module.exports = router;

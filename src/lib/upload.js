@@ -5,7 +5,7 @@ const cloudinary = require('./cloudinary');
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+  limits: { fileSize: 25 * 1024 * 1024, files: 6 },
 });
 
 /**
@@ -47,3 +47,16 @@ async function handleUpload(file, folder) {
 }
 
 module.exports = { upload, handleUpload };
+
+/** Upload several files, returning an array of attachment descriptors. */
+async function handleUploads(files, folder) {
+  const list = Array.isArray(files) ? files : [];
+  const out = [];
+  for (const file of list) {
+    const att = await handleUpload(file, folder);
+    if (att) out.push(att);
+  }
+  return out;
+}
+
+module.exports.handleUploads = handleUploads;
