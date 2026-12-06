@@ -6,9 +6,58 @@ const User = require('../models/User');
 const Post = require('../models/Post');
 const Message = require('../models/Message');
 const { httpError } = require('./util');
+const cloud = require('./cloudinary').cloudinary;
 
-// In-memory fallback used when MongoDB is not configured / not reachable.
+// In-memory cache. When MongoDB is not configured, the whole store is mirrored
+// to Cloudinary as a JSON file so every device/instance sees the same data.
 const mem = { users: [], posts: [], messages: [] };
+const DATA_ID = 'ccscr/data/store';
+let loadPromise = null;
+
+async function ensureLoaded() {
+  if (db.isConnected()) return;
+  if (!loadPromise) {
+    loadPromise = (async () => {
+      try {
+        const c = cloud.config();
+        if (!c.cloud_name) return;
+        const info = await cloud.api.resource(DATA_ID, { resource_type: 'raw' });
+        const raw = await new Promise((resolve, reject) => {
+          require('https').get(info.secure_url, (r) => {
+            let buf = '';
+            r.on('data', (c) => { buf += c; });
+            r.on('end', () => resolve(r.statusCode === 200 ? buf : ''));
+          }).on('error', reject);
+        });
+        if (!raw) return;
+        const data = JSON.parse(raw);
+        if (data && Array.isArray(data.users)) mem.users = data.users;
+        if (data && Array.isArray(data.posts)) mem.posts = data.posts;
+        if (data && Array.isArray(data.messages)) mem.messages = data.messages;
+      } catch (err) {
+        console.error('[store] load from Cloudinary failed:', err && err.message);
+      }
+    })();
+  }
+  await loadPromise;
+}
+
+async function persistMem() {
+  if (db.isConnected()) return;
+  try {
+    const body = JSON.stringify({ users: mem.users, posts: mem.posts, messages: mem.messages });
+    await new Promise((resolve, reject) => {
+      const stream = cloud.uploader.upload_stream(
+        { resource_type: 'raw', public_id: DATA_ID, overwrite: true, invalidate: true },
+        (err) => (err ? reject(err) : resolve())
+      );
+      stream.on('error', reject);
+      stream.end(Buffer.from(body));
+    });
+  } catch (err) {
+    console.error('[store] persist to Cloudinary failed:', err && err.message);
+  }
+}
 const newId = () => new mongoose.Types.ObjectId().toString();
 const toStr = (v) => (v == null ? v : String(v));
 
@@ -122,6 +171,7 @@ function userOutput(user) {
 /* ------------------------------- Users ---------------------------------- */
 
 async function getUserByEmail(email) {
+  await ensureLoaded();
   const normalized = String(email || '').trim().toLowerCase();
   if (db.isConnected()) {
     return userFromSource(await User.findOne({ email: normalized }).lean());
@@ -130,6 +180,7 @@ async function getUserByEmail(email) {
 }
 
 async function getUserById(id) {
+  await ensureLoaded();
   if (!id) return null;
   if (db.isConnected() && mongoose.Types.ObjectId.isValid(String(id))) {
     return userFromSource(await User.findById(String(id)).lean());
@@ -138,6 +189,7 @@ async function getUserById(id) {
 }
 
 async function getUserByGoogleId(googleId) {
+  await ensureLoaded();
   if (!googleId) return null;
   if (db.isConnected()) {
     return userFromSource(await User.findOne({ googleId: String(googleId) }).lean());
@@ -158,6 +210,7 @@ async function createUser(data) {
   if (db.isConnected()) {
     try {
       const created = await User.create(Object.assign({ createdAt: new Date() }, doc));
+      await persistMem();
       return userFromSource(created);
     } catch (err) {
       if (err && err.code === 11000) throw httpError(409, 'Email already in use');
@@ -170,21 +223,25 @@ async function createUser(data) {
   }
   const record = Object.assign({ id: newId(), createdAt: new Date() }, doc);
   mem.users.push(record);
+  await persistMem();
   return userFromSource(record);
 }
 
 async function updateUser(id, patch) {
   if (db.isConnected() && mongoose.Types.ObjectId.isValid(String(id))) {
     await User.findByIdAndUpdate(String(id), { $set: patch });
+    await persistMem();
     return userFromSource(await User.findById(String(id)).lean());
   }
   const record = mem.users.find((u) => u.id === String(id));
   if (!record) return null;
   Object.assign(record, patch);
+  await persistMem();
   return userFromSource(record);
 }
 
 async function listUsers() {
+  await ensureLoaded();
   let users;
   if (db.isConnected()) {
     users = (await User.find().sort({ createdAt: 1 }).lean()).map(userFromSource);
@@ -200,6 +257,7 @@ async function listUsers() {
 /* ------------------------------- Posts ---------------------------------- */
 
 async function getPostById(id) {
+  await ensureLoaded();
   if (!id) return null;
   if (db.isConnected() && mongoose.Types.ObjectId.isValid(String(id))) {
     return postFromSource(await Post.findById(String(id)).lean());
@@ -230,6 +288,7 @@ async function outputPost(rec) {
 }
 
 async function listPosts() {
+  await ensureLoaded();
   let records;
   if (db.isConnected()) {
     records = (await Post.find().sort({ createdAt: -1 }).limit(100).lean()).map(postFromSource);
@@ -256,11 +315,13 @@ async function createPost(data) {
 
   if (db.isConnected()) {
     const created = await Post.create(doc);
+    await persistMem();
     return postFromSource(created);
   }
 
   const record = Object.assign({ id: newId() }, doc);
   mem.posts.push(record);
+  await persistMem();
   return postFromSource(record);
 }
 
@@ -273,6 +334,7 @@ async function toggleLike(postId, userId) {
     const index = likes.indexOf(uid);
     const next = index >= 0 ? likes.filter((x) => x !== uid) : likes.concat(uid);
     await Post.findByIdAndUpdate(String(postId), { $set: { likes: next } });
+    await persistMem();
     return postFromSource(await Post.findById(String(postId)).lean());
   }
 
@@ -281,6 +343,7 @@ async function toggleLike(postId, userId) {
   const index = record.likes.indexOf(uid);
   if (index >= 0) record.likes.splice(index, 1);
   else record.likes.push(uid);
+  await persistMem();
   return postFromSource(record);
 }
 
@@ -296,12 +359,14 @@ async function addReply(postId, authorUser, text) {
     const exists = await Post.exists({ _id: String(postId) });
     if (!exists) return null;
     await Post.findByIdAndUpdate(String(postId), { $push: { replies: reply } });
+    await persistMem();
     return postFromSource(await Post.findById(String(postId)).lean());
   }
 
   const record = mem.posts.find((p) => p.id === String(postId));
   if (!record) return null;
   record.replies.push(reply);
+  await persistMem();
   return postFromSource(record);
 }
 
@@ -312,35 +377,41 @@ async function forwardPost(postId) {
       { $inc: { forwards: 1 } },
       { new: true }
     ).lean();
+    await persistMem();
     return postFromSource(updated);
   }
 
   const record = mem.posts.find((p) => p.id === String(postId));
   if (!record) return null;
   record.forwards = (record.forwards || 0) + 1;
+  await persistMem();
   return postFromSource(record);
 }
 
 async function deletePost(postId) {
   if (db.isConnected() && mongoose.Types.ObjectId.isValid(String(postId))) {
     const result = await Post.findByIdAndDelete(String(postId));
+    await persistMem();
     return Boolean(result);
   }
   const index = mem.posts.findIndex((p) => p.id === String(postId));
   if (index === -1) return false;
   mem.posts.splice(index, 1);
+  await persistMem();
   return true;
 }
 
 /* ------------------------------ Messages -------------------------------- */
 
 async function hydrateMessage(rec) {
+  await ensureLoaded();
   if (!rec) return null;
   const author = await getUserById(rec.from);
   return Object.assign({}, rec, { author: author ? publicUser(author) : null });
 }
 
 async function outputMessage(rec) {
+  await ensureLoaded();
   const hydrated = await hydrateMessage(rec);
   if (!hydrated) return null;
   return {
@@ -359,6 +430,7 @@ async function outputMessage(rec) {
 }
 
 async function listMessages(meId, withId) {
+  await ensureLoaded();
   let records;
   if (db.isConnected()) {
     const me = String(meId);
@@ -402,11 +474,13 @@ async function createMessage(data) {
 
   if (db.isConnected()) {
     const created = await Message.create(doc);
+    await persistMem();
     return messageFromSource(created);
   }
 
   const record = Object.assign({ id: newId() }, doc);
   mem.messages.push(record);
+  await persistMem();
   return messageFromSource(record);
 }
 
