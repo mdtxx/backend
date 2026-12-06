@@ -1,0 +1,25 @@
+{
+  "name": "ccscr-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Serverless-ready backend for Carmichael Collegiate (CCSCR)",
+  "type": "commonjs",
+  "main": "api/index.js",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "cloudinary": "^2.11.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.2",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^8.9.5",
+    "multer": "^2.5.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
