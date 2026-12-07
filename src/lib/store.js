@@ -16,30 +16,53 @@ let loadPromise = null;
 
 async function ensureLoaded() {
   if (db.isConnected()) return;
-  if (!loadPromise) {
-    loadPromise = (async () => {
-      try {
-        const c = cloud.config();
-        if (!c.cloud_name) return;
-        const info = await cloud.api.resource(DATA_ID, { resource_type: 'raw' });
-        const raw = await new Promise((resolve, reject) => {
-          require('https').get(info.secure_url, (r) => {
-            let buf = '';
-            r.on('data', (c) => { buf += c; });
-            r.on('end', () => resolve(r.statusCode === 200 ? buf : ''));
-          }).on('error', reject);
-        });
-        if (!raw) return;
+  // Always reload the shared store so cross-instance writes are never missed
+  // and we never overwrite Cloudinary with a stale in-memory copy.
+  try {
+    const c = cloud.config();
+    if (c.cloud_name) {
+      const info = await cloud.api.resource(DATA_ID, { resource_type: 'raw' });
+      const raw = await new Promise((resolve, reject) => {
+        require('https').get(info.secure_url, (r) => {
+          let buf = '';
+          r.on('data', (chunk) => { buf += chunk; });
+          r.on('end', () => resolve(r.statusCode === 200 ? buf : ''));
+        }).on('error', reject);
+      });
+      if (raw) {
         const data = JSON.parse(raw);
-        if (data && Array.isArray(data.users)) mem.users = data.users;
-        if (data && Array.isArray(data.posts)) mem.posts = data.posts;
-        if (data && Array.isArray(data.messages)) mem.messages = data.messages;
-      } catch (err) {
-        console.error('[store] load from Cloudinary failed:', err && err.message);
+        mem.users = Array.isArray(data.users) ? data.users : [];
+        mem.posts = Array.isArray(data.posts) ? data.posts : [];
+        mem.messages = Array.isArray(data.messages) ? data.messages : [];
       }
-    })();
+    }
+  } catch (err) {
+    console.error('[store] load from Cloudinary failed:', err && err.message);
   }
-  await loadPromise;
+  await seedIfEmpty();
+}
+
+const SYSTEM_AUTHOR_ID = 'system';
+async function seedIfEmpty() {
+  if (db.isConnected()) return;
+  // Only seed a brand-new, completely empty store.
+  if (mem.users.length || mem.posts.length || mem.messages.length) return;
+  const now = new Date().toISOString();
+  mem.users.push({
+    id: SYSTEM_AUTHOR_ID,
+    createdAt: now,
+    name: 'Carmichael Collegiate',
+    email: '',
+    passwordHash: '',
+    avatar: '',
+    role: 'admin',
+    googleId: '',
+  });
+  const base = { author: SYSTEM_AUTHOR_ID, title: '', notice: false, attachments: [], likes: [], replies: [], forwards: 0, createdAt: now };
+  mem.posts.push(Object.assign({ id: 'seed-welcome-post', kind: 'post', text: 'Welcome to Carmichael Collegiate (CCSCR). Share notices, notes, photos and messages with the community.' }, base));
+  mem.posts.push(Object.assign({ id: 'seed-welcome-note', kind: 'note', title: 'Welcome', text: 'This is a note. Upload a note, photo or file to share study materials with everyone.' }, base));
+  mem.posts.push(Object.assign({ id: 'seed-default-notice', kind: 'post', notice: true, text: 'Official notice: Classes run Saturday to Thursday, 7:30 AM. Weekly test every Thursday. Check Notices for updates.' }, base));
+  await persistMem();
 }
 
 async function persistMem() {
