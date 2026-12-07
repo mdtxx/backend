@@ -58,6 +58,8 @@ function parseReply(raw) {
 
   // Strip markdown code fences (```json ... ``` or ``` ... ```).
   text = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/, '').trim();
+  // Strip inline code backticks from plain replies (e.g. `#/notes`).
+  text = text.replace(/`([^`]+)`/g, '$1');
 
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
@@ -125,47 +127,53 @@ async function chat(message, history = [], context = {}) {
     if (model && !models.includes(model)) models.push(model);
   }
 
-  const body = {
-    systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-    contents: buildContents(message, history, context),
-    generationConfig: {
-      temperature: 0.4,
-      maxOutputTokens: 1024,
-      thinkingConfig: { thinkingBudget: 0 },
-    },
-  };
-
   let lastError = null;
   for (const model of models) {
-    try {
-      const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': key,
-          },
-          body: JSON.stringify(body),
-          signal: AbortSignal.timeout(45000),
+    // thinkingConfig is only valid on the flash-preview model; lite models 400 on it.
+    const generationConfig = { temperature: 0.4, maxOutputTokens: 1024 };
+    if (model === PRIMARY_MODEL) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    const body = {
+      systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+      contents: buildContents(message, history, context),
+      generationConfig,
+    };
+
+    const attempts = 2;
+    for (let i = 0; i < attempts; i++) {
+      try {
+        const response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': key,
+            },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(45000),
+          }
+        );
+
+        if (response.status === 429 && i === 0) {
+          await new Promise((r) => setTimeout(r, 1500));
+          continue;
         }
-      );
+        if (!response.ok) {
+          lastError = new Error(`Gemini ${model} returned ${response.status}`);
+          break;
+        }
 
-      if (!response.ok) {
-        lastError = new Error(`Gemini ${model} returned ${response.status}`);
-        continue;
+        const data = await response.json();
+        const text = extractText(data);
+        if (!text) {
+          lastError = new Error(`Gemini ${model} returned an empty response`);
+          break;
+        }
+        return parseReply(text);
+      } catch (err) {
+        lastError = err;
+        break;
       }
-
-      const data = await response.json();
-      const text = extractText(data);
-      if (!text) {
-        lastError = new Error(`Gemini ${model} returned an empty response`);
-        continue;
-      }
-      return parseReply(text);
-    } catch (err) {
-      lastError = err;
-      // Try the next fallback model.
     }
   }
 
