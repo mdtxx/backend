@@ -147,7 +147,7 @@ async function chat(message, history = [], context = {}) {
             'x-goog-api-key': key,
           },
           body: JSON.stringify(body),
-          signal: AbortSignal.timeout(20000),
+          signal: AbortSignal.timeout(45000),
         }
       );
 
